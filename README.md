@@ -180,6 +180,15 @@ php -S localhost:8080
 
 Then visit: [**http://localhost:8080**](http://localhost:8080)
 
+### Checks
+
+Every pull request and push to `main` runs the **CI** workflow. It checks the syntax of `app.js` and `sw.js`, validates `sounds.json` and `manifest.webmanifest`, makes sure `sounds.json` lists exactly the audio files in `sounds/`, and confirms that every file the service worker caches for offline use exists. Run the same checks locally (Node 18+, no install needed):
+
+```bash
+node .github/scripts/validate.mjs            # all checks
+node .github/scripts/validate.mjs sounds     # one check: syntax | json | sounds | precache
+```
+
 ---
 
 ## 📱 Mobile Installation (PWA)
