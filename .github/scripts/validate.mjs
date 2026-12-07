@@ -2,7 +2,7 @@
 // Static checks for WebSoundboard. No dependencies: needs Node 18 or newer.
 //
 //   node .github/scripts/validate.mjs           run every check
-//   node .github/scripts/validate.mjs <check>   run one: syntax | json | sounds | precache
+//   node .github/scripts/validate.mjs <check>   run some: syntax formats json html sounds audio precache
 //
 // SOUNDS_SYNC_SEVERITY=warning reports a sounds.json / sounds/ mismatch as a
 // warning instead of an error. CI uses it on pushes to main, where the
@@ -14,14 +14,19 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SCRIPTS = ['app.js', 'sw.js'];
+const APP_SCRIPT = 'app.js';
+const SERVICE_WORKER = 'sw.js';
+const SCRIPTS = [APP_SCRIPT, SERVICE_WORKER];
+const INDEX_HTML = 'index.html';
 const SOUNDS_DIR = 'sounds';
 const SOUNDS_MANIFEST = 'sounds.json';
 const WEB_MANIFEST = 'manifest.webmanifest';
-const SERVICE_WORKER = 'sw.js';
+const GENERATOR_WORKFLOW = '.github/workflows/generate-sounds.yml';
+const VALIDATOR = '.github/scripts/validate.mjs';
+const LARGE_SOUND_BYTES = 2 * 1024 * 1024;
 
-// Keep in step with the generator in .github/workflows/generate-sounds.yml
-// and SUPPORTED_EXTENSIONS in app.js.
+// Must list the same extensions as SUPPORTED_EXTENSIONS in app.js and the
+// mimeTypes map in generate-sounds.yml; the "formats" check enforces it.
 const AUDIO_TYPES = {
   '.aac': 'audio/aac',
   '.m4a': 'audio/mp4',
@@ -342,7 +347,6 @@ function checkSoundsSync() {
       if (!entry.name.startsWith('.')) notice(`${relative} has an unsupported extension; the soundboard ignores it.`, { file: relative });
     } else {
       audioFiles.add(entry.name);
-      if (fs.statSync(path.join(ROOT, relative)).size === 0) error(`${relative} is empty.`, { file: relative });
     }
   }
 
@@ -371,6 +375,223 @@ function checkSoundsSync() {
   if (unlisted.length === 0 && missing.length === 0) {
     console.log(`  ${listed.size} sound(s) in ${SOUNDS_MANIFEST} match ${SOUNDS_DIR}/.`);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Check: app.js, generate-sounds.yml and this script support the same formats
+
+const normaliseExtension = (extension) => extension.trim().toLowerCase().replace(/^\./, '');
+
+// Reads one list of supported formats. Returns { file, line, types } where
+// types maps extension (lower case, no dot) to its MIME type, or null when
+// the list has no MIME types.
+function readFormatList(file, pattern, readEntries, description) {
+  const source = readText(file);
+  if (source === null) return null;
+  const match = source.match(pattern);
+  const entries = match ? readEntries(match[1]) : [];
+  if (entries.length === 0) {
+    error(`Cannot find ${description}. If it moved or changed shape, update the "formats" check in ${VALIDATOR}.`, { file });
+    return null;
+  }
+  return { file, line: lineColumnAt(source, match.index).line, types: new Map(entries) };
+}
+
+function checkFormats() {
+  const lists = [
+    readFormatList(
+      APP_SCRIPT,
+      /SUPPORTED_EXTENSIONS\s*=\s*new Set\(\s*\[([^\]]*)\]\s*\)/,
+      (body) => [...body.matchAll(/(['"`])(.*?)\1/g)].map(([, , extension]) => [normaliseExtension(extension), null]),
+      'SUPPORTED_EXTENSIONS = new Set([...])'
+    ),
+    readFormatList(
+      GENERATOR_WORKFLOW,
+      /mimeTypes\s*=\s*\{([^}]*)\}/,
+      (body) => [...body.matchAll(/(['"])(.*?)\1\s*:\s*(['"])(.*?)\3/g)].map(([, , extension, , type]) => [normaliseExtension(extension), type]),
+      'the mimeTypes = { ... } map'
+    ),
+    { file: VALIDATOR, line: lineOf(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8'), 'const AUDIO_TYPES'), types: new Map(Object.entries(AUDIO_TYPES).map(([extension, type]) => [normaliseExtension(extension), type])) }
+  ];
+  if (lists.includes(null)) return;
+
+  const all = [...new Set(lists.flatMap((list) => [...list.types.keys()]))].sort();
+  let consistent = true;
+  for (const list of lists) {
+    const lacking = all.filter((extension) => !list.types.has(extension));
+    if (lacking.length === 0) continue;
+    consistent = false;
+    const others = lists.filter((other) => other !== list && lacking.some((extension) => other.types.has(extension))).map((other) => other.file);
+    error(`Supported formats differ: this list lacks ${lacking.join(', ')}, which ${others.join(' and ')} support${others.length === 1 ? 's' : ''}. Keep the lists in ${lists.map((other) => other.file).join(', ')} the same.`, { file: list.file, line: list.line });
+  }
+
+  // The generator writes these MIME types into sounds.json, and the "json"
+  // check compares them with AUDIO_TYPES.
+  const [, generator, validator] = lists;
+  for (const extension of all) {
+    const written = generator.types.get(extension);
+    const expected = validator.types.get(extension);
+    if (written && expected && written !== expected) {
+      consistent = false;
+      error(`MIME type for .${extension} differs: ${generator.file} writes "${written}", ${validator.file} expects "${expected}".`, { file: generator.file, line: generator.line });
+    }
+  }
+  if (consistent) console.log(`  ${lists.map((list) => list.file).join(', ')} all support: ${all.join(', ')}.`);
+}
+
+// ---------------------------------------------------------------------------
+// Check: local files referenced by index.html exist
+
+function decodeEntities(value) {
+  return value
+    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([\da-f]+);/gi, (_, code) => String.fromCodePoint(parseInt(code, 16)))
+    .replaceAll('&quot;', '"')
+    .replaceAll('&apos;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&amp;', '&');
+}
+
+function checkHtml() {
+  const file = INDEX_HTML;
+  const source = readText(file);
+  if (source === null) return;
+  // Blank out comments but keep their line breaks, so line numbers stay right.
+  const html = source.replace(/<!--[\s\S]*?-->/g, (comment) => comment.replace(/[^\n]/g, ' '));
+  const pageUrl = new URL(file, SITE_ROOT).href;
+  let checked = 0;
+
+  for (const tag of html.matchAll(/<[a-z][\w-]*(?:"[^"]*"|'[^']*'|[^'">])*>/gi)) {
+    for (const attribute of tag[0].matchAll(/\s(src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) {
+      const name = attribute[1].toLowerCase();
+      const value = decodeEntities(attribute[2] ?? attribute[3] ?? attribute[4]).trim();
+      const at = { file, line: lineColumnAt(source, tag.index + attribute.index + 1).line };
+      // External links, data: and javascript: URLs, and same-page anchors.
+      if (value === '' || value.startsWith('#') || value.startsWith('//') || /^[a-z][a-z\d+.-]*:/i.test(value)) continue;
+      checked += 1;
+      const target = urlToFile(value, pageUrl);
+      if (target.problem) {
+        const hint = value.startsWith('/') ? ' On GitHub Pages the site lives under /<repo>/, so use a relative path such as "./file".' : '';
+        error(`${name}="${value}" ${target.problem}.${hint}`, at);
+      } else if (fileExists(target.file)) {
+        console.log(`  ok  ${name}="${value}" -> ${target.file}`);
+      } else {
+        error(`${name}="${value}" needs ${target.file}, which does not exist.`, at);
+      }
+    }
+  }
+  if (checked === 0) warning('Found no local src or href references.', { file });
+}
+
+// ---------------------------------------------------------------------------
+// Check: audio file contents match their extension; size and name warnings
+
+function startsWithText(bytes, text, offset = 0) {
+  return bytes.length >= offset + text.length && bytes.toString('latin1', offset, offset + text.length) === text;
+}
+
+// MPEG-1/2/2.5 audio frame header (what MP3 data starts with) with the
+// reserved version, layer, bitrate and sample-rate values ruled out.
+function isMpegAudioFrame(bytes) {
+  return bytes.length >= 4
+    && bytes[0] === 0xFF
+    && (bytes[1] & 0xE0) === 0xE0
+    && ((bytes[1] >> 3) & 0x03) !== 0x01
+    && ((bytes[1] >> 1) & 0x03) !== 0x00
+    && (bytes[2] >> 4) !== 0x0F
+    && ((bytes[2] >> 2) & 0x03) !== 0x03;
+}
+
+const CONTENT_KINDS = {
+  id3: ['an ID3 tag (MP3)', (bytes) => startsWithText(bytes, 'ID3')],
+  mpeg: ['an MPEG audio frame (MP3)', isMpegAudioFrame],
+  adts: ['an AAC (ADTS) frame', (bytes) => bytes.length >= 2 && bytes[0] === 0xFF && (bytes[1] & 0xF6) === 0xF0],
+  adif: ['AAC (ADIF)', (bytes) => startsWithText(bytes, 'ADIF')],
+  wav: ['WAV (RIFF/WAVE)', (bytes) => startsWithText(bytes, 'RIFF') && startsWithText(bytes, 'WAVE', 8)],
+  ogg: ['Ogg (OggS)', (bytes) => startsWithText(bytes, 'OggS')],
+  mp4: ['MP4/M4A (ftyp)', (bytes) => startsWithText(bytes, 'ftyp', 4)],
+  flac: ['FLAC', (bytes) => startsWithText(bytes, 'fLaC')],
+  webm: ['WebM/Matroska', (bytes) => bytes.length >= 4 && bytes.readUInt32BE(0) === 0x1A45DFA3],
+  lfs: ['a Git LFS pointer instead of the audio', (bytes) => startsWithText(bytes, 'version https://git-lfs')],
+  html: ['an HTML page', (bytes) => /^\s*</.test(bytes.toString('latin1').replace(/^\xEF\xBB\xBF/, ''))]
+};
+
+// What a file with each extension may start with.
+const EXPECTED_KINDS = {
+  '.mp3': ['id3', 'mpeg'],
+  '.aac': ['adts', 'adif', 'id3'],
+  '.wav': ['wav'],
+  '.ogg': ['ogg'],
+  '.oga': ['ogg'],
+  '.m4a': ['mp4']
+};
+
+function detectContent(bytes) {
+  return Object.keys(CONTENT_KINDS).find((kind) => CONTENT_KINDS[kind][1](bytes));
+}
+
+function readHead(file, length) {
+  const handle = fs.openSync(path.join(ROOT, file), 'r');
+  try {
+    const bytes = Buffer.alloc(length);
+    return bytes.subarray(0, fs.readSync(handle, bytes, 0, length, 0));
+  } finally {
+    fs.closeSync(handle);
+  }
+}
+
+function formatMegabytes(bytes) {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function checkAudio() {
+  let entries;
+  try {
+    entries = fs.readdirSync(path.join(ROOT, SOUNDS_DIR), { withFileTypes: true });
+  } catch {
+    error(`The ${SOUNDS_DIR}/ directory is missing.`, { file: SOUNDS_DIR });
+    return;
+  }
+  let checked = 0;
+  for (const entry of entries.sort((first, second) => first.name.localeCompare(second.name))) {
+    if (!entry.isFile()) continue;
+    const relative = `${SOUNDS_DIR}/${entry.name}`;
+    const at = { file: relative };
+
+    const { name: base, ext } = path.parse(entry.name);
+    if (/^\s/.test(entry.name) || /\s$/.test(entry.name) || /\s$/.test(base)) {
+      const problems = [
+        /^\s/.test(entry.name) && 'starts with a space',
+        /\s$/.test(entry.name) && 'ends with a space',
+        /\s$/.test(base) && !/\s$/.test(entry.name) && 'has a space just before the extension'
+      ].filter(Boolean).join(' and ');
+      const windows = /\s$/.test(entry.name) ? ' Windows cannot check out a file whose name ends with a space.' : '';
+      warning(`File name ${JSON.stringify(entry.name)} ${problems}, which is easy to miss.${windows} Consider renaming it to ${JSON.stringify(base.trim() + ext.trim())}.`, at);
+    }
+
+    const { size } = fs.statSync(path.join(ROOT, relative));
+    if (size > LARGE_SOUND_BYTES) {
+      warning(`${relative} is ${formatMegabytes(size)}, over the ${formatMegabytes(LARGE_SOUND_BYTES)} guideline. The service worker stores every played sound for offline use, so large files take up a lot of space on phones. Consider trimming or re-encoding it.`, at);
+    }
+
+    const expected = EXPECTED_KINDS[ext.toLowerCase()];
+    if (!expected) {
+      if (AUDIO_TYPES[ext.toLowerCase()]) notice(`No header check is defined for ${ext} files.`, at);
+      continue;
+    }
+    checked += 1;
+    if (size === 0) {
+      error(`${relative} is empty.`, at);
+      continue;
+    }
+    const kind = detectContent(readHead(relative, 64));
+    if (expected.includes(kind)) continue;
+    const wanted = expected.map((name) => CONTENT_KINDS[name][0]).join(' or ');
+    const found = kind ? `it looks like ${CONTENT_KINDS[kind][0]}` : 'its first bytes match no known audio format';
+    error(`${relative} should start with ${wanted}, but ${found}. The file is damaged or has the wrong extension.`, at);
+  }
+  if (checked > 0) console.log(`  Checked headers of ${checked} audio file(s).`);
 }
 
 // ---------------------------------------------------------------------------
@@ -492,8 +713,11 @@ async function checkPrecache() {
 
 const CHECKS = {
   syntax: ['JavaScript syntax (app.js, sw.js)', checkSyntax],
+  formats: ['supported audio formats match in app.js, generate-sounds.yml and validate.mjs', checkFormats],
   json: ['sounds.json and manifest.webmanifest are valid', checkJson],
+  html: ['local files referenced by index.html exist', checkHtml],
   sounds: ['sounds.json matches sounds/', checkSoundsSync],
+  audio: ['audio files: headers match extensions, size, names', checkAudio],
   precache: ['service worker offline files exist', checkPrecache]
 };
 

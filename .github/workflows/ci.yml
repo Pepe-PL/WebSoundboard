@@ -41,13 +41,27 @@ jobs:
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node .github/scripts/validate.mjs syntax
 
+      - name: Check supported formats match (app.js, generate-sounds.yml, validate.mjs)
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: node .github/scripts/validate.mjs formats
+
       - name: Validate sounds.json and manifest.webmanifest
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node .github/scripts/validate.mjs json
 
+      - name: Check files referenced by index.html exist
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: node .github/scripts/validate.mjs html
+
       - name: Check sounds.json matches sounds/
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node .github/scripts/validate.mjs sounds
+
+      # Errors for damaged files or wrong extensions; warnings for files over
+      # 2 MB and for names that start or end with a space.
+      - name: Check audio files (headers, size, names)
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: node .github/scripts/validate.mjs audio
 
       - name: Check service worker offline files exist
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}

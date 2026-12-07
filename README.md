@@ -182,11 +182,21 @@ Then visit: [**http://localhost:8080**](http://localhost:8080)
 
 ### Checks
 
-Every pull request and push to `main` runs the **CI** workflow. It checks the syntax of `app.js` and `sw.js`, validates `sounds.json` and `manifest.webmanifest`, makes sure `sounds.json` lists exactly the audio files in `sounds/`, and confirms that every file the service worker caches for offline use exists. Run the same checks locally (Node 18+, no install needed):
+Every pull request and push to `main` runs the **CI** workflow. It checks:
+
+- the syntax of `app.js` and `sw.js`;
+- that `app.js`, the sounds generator workflow and the CI script support the same audio formats;
+- that `sounds.json` and `manifest.webmanifest` are valid;
+- that every local file referenced in `index.html` exists;
+- that `sounds.json` lists exactly the audio files in `sounds/`;
+- that each audio file's content matches its extension (a damaged or misnamed file fails), with warnings for files over 2 MB and names that start or end with a space;
+- that every file the service worker caches for offline use exists.
+
+Run the same checks locally (Node 18+, no install needed):
 
 ```bash
-node .github/scripts/validate.mjs            # all checks
-node .github/scripts/validate.mjs sounds     # one check: syntax | json | sounds | precache
+node .github/scripts/validate.mjs              # all checks
+node .github/scripts/validate.mjs audio html   # some: syntax formats json html sounds audio precache
 ```
 
 ---
