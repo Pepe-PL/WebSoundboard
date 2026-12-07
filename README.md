@@ -68,51 +68,23 @@
 
 ## 🎧 Supported Audio Formats
 
-<table>
-  <tr>
-    <th width="50%">Audio Codecs & Extensions</th>
-    <th width="50%">Smart Naming & File Specs</th>
-  </tr>
-  <tr>
-    <td valign="top">
-      <table>
-        <tr>
-          <th>Format</th>
-          <th>Extension</th>
-          <th>Support</th>
-        </tr>
-        <tr>
-          <td><b>MPEG Audio</b></td>
-          <td><code>.mp3</code></td>
-          <td>Universal</td>
-        </tr>
-        <tr>
-          <td><b>Waveform</b></td>
-          <td><code>.wav</code></td>
-          <td>Universal (Lossless)</td>
-        </tr>
-        <tr>
-          <td><b>Ogg Vorbis</b></td>
-          <td><code>.ogg</code>, <code>.oga</code></td>
-          <td>Android & Desktop</td>
-        </tr>
-        <tr>
-          <td><b>AAC / MP4</b></td>
-          <td><code>.m4a</code>, <code>.aac</code></td>
-          <td>iOS & Modern Web</td>
-        </tr>
-      </table>
-    </td>
-    <td valign="top">
-      <p><b>✨ Automatic Label Formatting</b><br />
-      Filenames like <code>what-the-dog-doin.mp3</code> or <code>meme_sound_01.wav</code> are automatically converted into neat, clean button labels: <code>what the dog doin</code>.</p>
-      <p><b>🌐 Full UTF-8 & Emoji Support</b><br />
-      Spaces, accents, dashes, Polish diacritics (<code>ą</code>, <code>ę</code>, <code>ł</code>), and emojis in filenames work right out of the box.</p>
-      <p><b>⚡ Background Audio Pre-loading</b><br />
-      Audio files are loaded asynchronously and decoded in memory for instantaneous zero-latency playback.</p>
-    </td>
-  </tr>
-</table>
+### Audio Codecs & Extensions
+
+| Format | Extension | Support |
+| --- | --- | --- |
+| **MPEG Audio** | `.mp3` | Universal |
+| **Waveform** | `.wav` | Universal (Lossless) |
+| **Ogg Vorbis** | `.ogg`, `.oga` | Android & Desktop |
+| **AAC / MP4** | `.m4a`, `.aac` | iOS & Modern Web |
+
+### Smart Naming & File Specs
+
+<p><b>✨ Automatic Label Formatting</b><br />
+Filenames like <code>what-the-dog-doin.mp3</code> or <code>meme_sound_01.wav</code> are automatically converted into neat, clean button labels: <code>what the dog doin</code>.</p>
+<p><b>🌐 Full UTF-8 & Emoji Support</b><br />
+Spaces, accents, dashes, Polish diacritics (<code>ą</code>, <code>ę</code>, <code>ł</code>), and emojis in filenames work right out of the box.</p>
+<p><b>⚡ Background Audio Pre-loading</b><br />
+Audio files are loaded asynchronously and decoded in memory for instantaneous zero-latency playback.</p>
 
 ---
 
