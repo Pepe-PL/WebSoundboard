@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate site
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # A push to main that adds or removes sounds leaves sounds.json behind
+      # until the "Generate sounds manifest" workflow commits the new list, so
+      # on pushes a mismatch is only a warning. Pull requests must be in sync.
+      SOUNDS_SYNC_SEVERITY: ${{ github.event_name == 'push' && 'warning' || 'error' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        id: node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      # Each check is its own step and runs even when an earlier one fails,
+      # so a single run reports every problem.
+      - name: Check JavaScript syntax (app.js, sw.js)
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: node .github/scripts/validate.mjs syntax
+
+      - name: Check supported formats match (app.js, generate-sounds.yml, validate.mjs)
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: node .github/scripts/validate.mjs formats
+
+      - name: Validate sounds.json and manifest.webmanifest
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: node .github/scripts/validate.mjs json
+
+      - name: Check files referenced by index.html exist
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: node .github/scripts/validate.mjs html
+
+      - name: Check sounds.json matches sounds/
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: node .github/scripts/validate.mjs sounds
+
+      # Errors for damaged files or wrong extensions; warnings for files over
+      # 2 MB and for names that start or end with a space.
+      - name: Check audio files (headers, size, names)
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: node .github/scripts/validate.mjs audio
+
+      - name: Check service worker offline files exist
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: node .github/scripts/validate.mjs precache
